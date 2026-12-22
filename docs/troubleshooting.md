@@ -43,24 +43,35 @@ tables of the last successful one are still in place.
 ## Results
 
 **Points are missing.** See why with [this script](examples.md#find-out-why-rows-were-rejected). The usual reasons
-are a time before phase zero, or no published error.
+are a time before a phase zero that you set, or no published error.
 
-**Rows have a magnitude but no flux.** The filter was not recognized, or there was none. The published magnitude is
+**Rows have a magnitude but no flux.** The filter was not recognized, or there was none. With the flag `noSys`, the
+filter is `Y` and the paper does not say if it is AB or Vega. The published magnitude is
 kept, but it is not on the AB scale. You can define the filter in a [project file](guide/projects.md).
 
 **One paper is offset from the others.** Look at its flags. `sys?` means that the magnitude system was assumed, which
 matters by more than 1 mag in the Swift UV filters. `ext?` means that the paper may have corrected for extinction.
-If the paper gives the answer, [state it in the project file](guide/projects.md#correct-an-automatic-mapping).
+If the paper gives the answer, state the extinction treatment with
+[`mw_ext` and `host_ext`](guide/calibration.md#extinction), and the magnitude system in the
+[project file](guide/projects.md#correct-an-automatic-mapping).
+
+**A paper is rejected with `law`.** Its values are already corrected for extinction, and the correction cannot be undone.
+The log says what to do. See [extinction](guide/calibration.md#extinction).
 
 **Points appear twice.** Two papers may have published the same observation. The package keeps both.
 
-**Phase zero is too early.** The default is the earliest measurement, including upper limits. Set
+**Phase zero is too early or too late.** The default is the first detection, or the earliest limit if there are no
+detections. The log says which. A limit that is not marked as one in the table is read as a detection. Set
 [`reference_mjd`](guide/calibration.md#phase-zero).
 
 ## Files
 
 **`Existing results without .../transientdata.json`**
 : The folder has results but not the settings that made them. Restore the file, or use another `output_dir`.
+
+**`... is from an earlier version`**
+: Earlier versions saved the earliest measurement of each paper in `transientdata.json`, which could be an upper limit. Run
+  `process_paper` for any paper of the target. The other papers are updated from their local files, and the log says so.
 
 **`Wrong target or changed configuration`**
 : The project file changed after some of the results were made. Run the whole pipeline again with `run_pipeline`.

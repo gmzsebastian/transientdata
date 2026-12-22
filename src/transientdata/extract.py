@@ -493,6 +493,7 @@ def columns(project):
         "distmod",
         "ext_per_band",
         "ext_per_band_scope",
+        "extinction_evidence",
         "mw_ebv",
         "host_ebv",
         "ext_rv",

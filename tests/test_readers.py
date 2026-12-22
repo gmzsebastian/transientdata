@@ -6,13 +6,14 @@ import contextlib
 import csv
 import io
 import json
+import shutil
 import tempfile
 import unittest
 from pathlib import Path
 from unittest.mock import patch
 
 import transientdata as td
-from transientdata import download, space, tables
+from transientdata import download, extinction, space, tables
 from transientdata import finalize as f
 
 A, B = "2020ApJ...900...11X", "2021ApJ...900...10X"
@@ -523,6 +524,336 @@ class SyntheticTests(ReaderCase):
                     self.assertAlmostEqual(float(a["gp_mag"]), 15, places=3)
         self.assertGreater(sum(bool(a["gp_mag"]) for a in audit), 5)
         self.assertEqual(sum(r["flag"] == "synth" for r in rows), 15)
+
+
+class PhaseZeroTests(ReaderCase):
+    header = "MJD,filter,mag,mag_err\n"
+    late = {"phot.csv": header + "59005,g,15,.1\n"}
+
+    def zero(self):
+        return {r["reference_mjd"] for r in self.master()}
+
+    def saved(self, change=None):
+        """The project file, optionally after a change."""
+        recipe = self.folder / "transientdata.json"
+        config = json.loads(recipe.read_text(encoding="utf8"))
+        if change:
+            change(config)
+            recipe.write_text(json.dumps(config), encoding="utf8")
+        return config
+
+    def test_limits_in_every_form(self):
+        for text in (
+            self.header + "59001,g,>20,\n59003,g,17,.1\n",
+            "MJD,filter,mag,mag_err,limit\n59001,g,20,,1\n59003,g,17,.1,0\n",
+            "MJD,filter,mag,mag_err,limit\n59001,g,20,,True\n59003,g,17,.1,False\n",
+            "MJD,filter,mag,mag_err,UL\n59001,g,20,,UL\n59003,g,17,.1,\n",
+            "MJD,filter,mag,mag_err,l_mag\n59001,g,20,,>\n59003,g,17,.1,\n",
+            "MJD,filter,flux (uJy),flux_err\n59001,g,<5,\n59003,g,50,1\n",
+            "MJD,filter,flux (uJy),flux_err,l_flux\n59001,g,5,,<\n59003,g,50,1,\n",
+            "MJD,g,g_err,r,r_err\n59001,>20,,>21,\n59003,17,.1,18,.1\n",
+        ):
+            with self.subTest(text=text):
+                rows = self.run_paper({"phot.csv": text})
+                self.assertEqual(self.zero(), {"59003"})
+                self.assertEqual({r["Upper Limit"] for r in rows if r["MJD"] == "59001"}, {"True"})
+                self.assertTrue(all(r["included"] == "True" for r in rows))
+        self.assertIn("phase zero MJD 59003 (first detection)", self.log.getvalue())
+
+    def test_flux_significance(self):
+        rows = self.run_paper({"phot.csv": (
+            "MJD,filter,flux (uJy),flux_err\n"
+            "59000,g,-9,1\n59001,g,2.9,1\n59002,g,8,\n59003,g,3,1\n59004,g,9,1\n"
+        )})
+        self.assertEqual(self.zero(), {"59003"})
+        self.assertEqual([(r["MJD"], r["included"]) for r in rows], [
+            ("59000", "True"), ("59001", "True"), ("59002", "False"),
+            ("59003", "True"), ("59004", "True"),
+        ])
+        self.assertEqual(rows[2]["flag"], "err")
+        self.assertNotIn("Before reference epoch", self.log.getvalue())
+
+    def test_explicit_reference_still_rejects(self):
+        text = "MJD,filter,flux (uJy),flux_err\n59001,g,1,1\n59002,g,<5,\n59003,g,50,1\n"
+        rows = self.run_paper({"phot.csv": text}, reference_mjd=59003)
+        self.assertEqual([r["MJD"] for r in rows], ["59003"])
+        self.assertIn("(specified)", self.log.getvalue())
+        self.assertEqual(len(self.run_paper({"phot.csv": text}, reference_mjd="first")), 3)
+
+    def test_paper_with_only_limits(self):
+        limits = {"phot.csv": self.header + "59001,g,>20,\n59002,g,>21,\n"}
+        self.assertEqual(len(self.run_paper(limits)), 2)
+        self.assertEqual(self.zero(), {"59001"})
+        self.assertIn("from an upper limit or non-significant flux", self.log.getvalue())
+        rows = self.run_paper(self.late, B)
+        self.assertEqual((self.zero(), len(rows)), ({"59005"}, 3))
+        self.assertEqual({r["included"] for r in rows}, {"True"})
+
+    def test_doubtful_table_does_not_set_it(self):
+        columns = [("MJD", "d"), ("Band", "---"), ("Mag", "mag"), ("e_Mag", "mag")]
+        text = mrt("Progenitor and SN photometry", columns, [(59001, "g", 24, 0.2)])
+        limits = {"phot.csv": self.header + "59003,g,>20,\n"}
+        self.run_paper(limits | {"mixed.mrt": text})
+        self.assertEqual(self.zero(), {"59003"})
+
+    def test_malformed_early_row_is_still_reported(self):
+        with self.assertRaisesRegex(ValueError, "record 1.*last printed digits"):
+            self.run_paper({"phot.csv": "MJD,filter,mag\n59001,g,15.02(3)\n59002,g,15.0(0.1)\n"})
+
+    def make_old(self, config):
+        """Epochs as saved by earlier versions, the earliest measurement of each paper."""
+        for code, first in ((A, "59001"), (B, "59005")):
+            if code in config["papers"]:
+                for key in ("first_detection_mjd", "first_limit_mjd"):
+                    config["papers"][code].pop(key, None)
+                config["papers"][code]["first_mjd"] = first
+
+    def test_file_from_an_earlier_version_is_updated(self):
+        self.run_paper({"phot.csv": self.header + "59001,g,>20,\n59003,g,17,.1\n"})
+        self.saved(self.make_old)
+        with self.assertWarnsRegex(UserWarning, "earlier version"):
+            self.assertEqual(str(td.load_project(self.folder / "transientdata.json").t0), "59001")
+        self.run_paper(self.late, B)
+        self.assertEqual(self.zero(), {"59003"})
+        self.assertEqual(len(self.read("final_photometry.csv")), 3)
+        self.assertRegex(self.log.getvalue(), f"Updated {A} .*first detection MJD 59003")
+        papers = self.saved()["papers"]
+        self.assertTrue(all("first_mjd" not in p for p in papers.values()))
+        epochs = {code: paper["first_detection_mjd"] for code, paper in papers.items()}
+        self.assertEqual(epochs, {A: "59003", B: "59005"})
+
+    def test_old_and_new_epochs_are_never_mixed(self):
+        self.run_paper({"phot.csv": self.header + "59001,g,>20,\n59003,g,17,.1\n"})
+        self.run_paper(self.late, B)
+
+        def mix(config):
+            config["papers"][A] = {"first_mjd": "59001", "tables": config["papers"][A]["tables"]}
+
+        self.saved(mix)
+        with self.assertRaisesRegex(ValueError, "earlier version"):
+            td.load_project(self.folder / "transientdata.json")
+        self.run_paper(self.late, B)
+        self.assertEqual(self.zero(), {"59003"})
+
+
+class ExtinctionTests(ReaderCase):
+    columns = [("MJD", "d"), ("Band", "---"), ("Mag", "mag"), ("e_Mag", "mag")]
+    plain = {"phot.csv": "MJD,filter,mag,mag_err\n59001,g,15,.1\n"}
+    dust = f.extinction(4686, 0.1)
+
+    def table(self, about="Apparent magnitude", caption="Photometry", extra=None, note=""):
+        """A table with a described magnitude column and optionally one more column."""
+        columns, row = list(self.columns), [59001, "g", 15, 0.1]
+        if extra:
+            columns.append((extra[0], "mag"))
+            row.append(14)
+        text = mrt(caption, columns, [row])
+        text = text.replace("mag Mag text", f"mag Mag {about}")
+        if extra:
+            text = text.replace(f"mag {extra[0]} text", f"mag {extra[0]} {extra[1]}")
+        if note:
+            head, line, body = text.rpartition("-" * 20)
+            text = head + line + "\n" + note + "\n" + line + body
+        return {"phot.mrt": text}
+
+    def treatment(self):
+        r = self.audit()[0]
+        return r["mw_ext"], r["host_ext"]
+
+    def test_statements(self):
+        for text, mw, host in (
+            ("Magnitudes are corrected for Milky Way extinction.", "yes", None),
+            ("Corrected for Galactic and host extinction", "yes", "yes"),
+            ("Corrected for Milky Way extinction, but not for the host galaxy.", "yes", "no"),
+            ("Corrected for Galactic extinction only.", "yes", "no"),
+            ("Extinction-corrected photometry", "yes", None),
+            ("Host extinction-corrected photometry", None, "yes"),
+            ("Not corrected for extinction.", "no", "no"),
+            ("Photometry isn't corrected for extinction.", "no", "no"),
+            ("Magnitudes are not dereddened.", "no", "no"),
+            ("No extinction correction has been applied.", "no", "no"),
+            ("Extinction corrections have been applied.", "yes", None),
+            ("Neither Galactic nor host extinction corrections were applied.", "no", "no"),
+            ("Not corrected for host extinction.", None, "no"),
+            ("Not corrected for Milky Way extinction but corrected for host extinction.", "no", "yes"),
+            ("Not K-corrected, but corrected for Galactic extinction.", "yes", None),
+            ("Corrected for host galaxy contamination and Milky Way extinction.", "yes", None),
+            # These do not say how the values of this table were treated.
+            ("Observed and dereddened magnitudes.", None, None),
+            ("Absolute magnitudes are corrected for extinction.", None, None),
+            ("Magnitudes should be corrected for extinction.", None, None),
+            ("Column 5 is corrected for extinction.", None, None),
+            ("Extinction correction in mag", None, None),
+            ("Magnitudes are S-corrected.", None, None),
+        ):
+            with self.subTest(text=text):
+                result = extinction.combine(list(extinction.statements(text)))
+                self.assertEqual((result.get("mw"), result.get("host")), (mw, host))
+
+    def test_what_the_table_says(self):
+        dered = ("drMag", "Dereddened magnitude (1)")
+        for table, expected, words in (
+            (self.table(), ("unknown", "unknown"), ""),
+            (self.table("Dereddened magnitude"), ("yes", "unknown"), "column Mag: Dereddened magnitude"),
+            (self.table("Magnitude not corrected for extinction"), ("no", "no"), "column Mag"),
+            (self.table(extra=dered, note="Note (1): For the Milky Way and host extinction."),
+             ("no", "no"), "separate column drMag"),
+            (self.table(extra=("Mag2", "Magnitude corrected for host extinction")),
+             ("unknown", "no"), "separate column Mag2"),
+            (self.table(extra=("absMag", "Absolute magnitude, dereddened")), ("unknown", "unknown"), ""),
+            (self.table(extra=("Acor", "Extinction correction in mag")), ("unknown", "unknown"), ""),
+            (self.table(caption="Photometry corrected for Milky Way\n    extinction only"),
+             ("yes", "no"), "caption"),
+            (self.table(note="Note (1): Not corrected for extinction."), ("no", "no"), "notes"),
+            # The caption and the columns disagree.
+            (self.table(caption="Photometry corrected for Milky Way extinction", extra=dered),
+             ("unknown", "no"), "separate column drMag"),
+            ({"phot.csv": "MJD,filter,mag,mag_err,mag_dered\n59001,g,15,.1,14\n"},
+             ("no", "no"), "mag_dered"),
+            ({"phot.csv": "# Not corrected for extinction\nMJD,filter,mag,mag_err\n59001,g,15,.1\n"},
+             ("no", "no"), "comments"),
+        ):
+            with self.subTest(table=table):
+                shutil.rmtree(self.folder, ignore_errors=True)
+                self.run_paper(table)
+                self.assertEqual(self.treatment(), expected)
+                self.assertIn(words, self.audit()[0]["extinction_evidence"])
+                self.assertEqual(bool(words), bool(self.audit()[0]["extinction_evidence"]))
+
+    def test_already_corrected_magnitudes_are_used_as_they_are(self):
+        rows = self.run_paper(self.plain, mw_ebv=0.1, mw_ext="yes", host_ext="no")
+        row = rows[0]
+        self.assertEqual((row["Magnitude"], row["flag"], row["included"]), ("15", "mwCor", "True"))
+        audit = self.audit()[0]
+        self.assertEqual((audit["correction_state"], audit["foreground_mag"]), ("corrected", "0"))
+        self.assertIn("stated by the user", audit["extinction_evidence"])
+        # Only the usual term for a system that is not stated, and none for the extinction.
+        self.assertEqual(float(audit["added_sigma_mag"]), 0.03)
+        self.assertNotIn("WARNING", self.log.getvalue())
+
+    def test_already_corrected_fluxes_and_limits(self):
+        text = "MJD,filter,flux (uJy),flux_err\n59001,g,50,1\n59002,g,-1,2\n59003,g,<5,\n"
+        rows = self.run_paper({"phot.csv": text}, mw_ebv=0.1, mw_ext="yes", host_ext="no")
+        self.assertEqual([float(r["Flux"]) for r in rows], [50, -1, 5])
+        self.assertEqual([r["flag"] for r in rows], ["mwCor", "mwCor", "limit|mwCor"])
+
+    def test_what_cannot_be_undone_is_rejected(self):
+        for ebv, mw, host, flag in (
+            (0, "yes", "no", "law"), (0.1, "yes", "yes", "law"), (0.1, "no", "yes", "law"),
+            (0.1, "yes", "unknown", "law"), (0.1, "no", "no", "infer"), (0, "no", "no", "infer"),
+        ):
+            with self.subTest(ebv=ebv, mw=mw, host=host):
+                rows = self.run_paper(self.plain, mw_ebv=ebv, mw_ext=mw, host_ext=host)
+                self.assertEqual((rows[0]["flag"], rows[0]["included"]), (flag, str(flag != "law")))
+                if flag != "law":
+                    self.assertAlmostEqual(float(rows[0]["Magnitude"]), 15 - (self.dust if ebv else 0))
+
+    def test_known_amounts_are_still_undone(self):
+        self.run_paper(self.plain, mw_ebv=0.1, mw_ext="yes", host_ext="no")
+        recipe = self.folder / "transientdata.json"
+        config = json.loads(recipe.read_text(encoding="utf8"))
+        config["papers"][A]["tables"]["series1"]["extinction_mag"] = {"g": 0.5}
+        recipe.write_text(json.dumps(config), encoding="utf8")
+        td.run_pipeline(td.load_project(recipe))
+        magnitude = float(self.read("final_photometry.csv")[0]["Magnitude"])
+        self.assertAlmostEqual(magnitude, 15.5 - self.dust)
+        self.assertEqual(self.audit()[0]["correction_state"], "restored")
+
+    def test_unknown_treatment_gives_one_warning_per_paper(self):
+        more = {"more.csv": "MJD,filter,mag,mag_err\n59002,r,15,.1\n"}
+        self.run_paper(self.plain | more, mw_ebv=0.1)
+        self.assertEqual(self.log.getvalue().count("WARNING"), 1)
+        self.assertIn("process_paper(..., mw_ext=", self.log.getvalue())
+        self.assertAlmostEqual(float(self.read("final_photometry.csv")[0]["Magnitude"]), 15 - self.dust)
+        self.log.truncate(0)
+        self.run_paper({}, mw_ebv=0)
+        self.assertNotIn("WARNING", self.log.getvalue())
+
+    def test_statement_takes_priority_and_is_remembered(self):
+        table = self.table("Dereddened magnitude")
+        self.run_paper(table, mw_ext="no", host_ext="no")
+        self.assertEqual(self.treatment(), ("no", "no"))
+        self.run_paper(self.plain, B)
+        self.run_paper(table)
+        treatments = {(r["row_id"][:19], r["mw_ext"]) for r in self.audit()}
+        self.assertEqual(treatments, {(A, "no"), (B, "unknown")})
+        # Stating one of the two keeps the other.
+        self.run_paper(table, mw_ext="yes")
+        treatments = {(r["mw_ext"], r["host_ext"]) for r in self.audit() if r["row_id"].startswith(A)}
+        self.assertEqual(treatments, {("yes", "no")})
+        with self.assertRaisesRegex(ValueError, "yes, no or unknown"):
+            self.run_paper(table, mw_ext="maybe")
+
+    def test_swift_comparison_uses_observed_magnitudes(self):
+        # Vega magnitudes corrected by the authors for the same E(B-V) that is used here.
+        days = (59020, 59021, 59022)
+        waves = {"UVW1": 2600, "UVM2": 2246}
+        reference = "MJD,filter,magsys,mag,mag_err\n58999,g,AB,15,.05\n" + "".join(
+            f"{d}.3,Swift_{b},AB,15,.05\n" for d in days for b in waves)
+        swift = "MJD,filter,mag,mag_err\n" + "".join(
+            f"{d},Swift_{b},{15 - f.UVOT[b] - f.extinction(w, 0.3):.3f},.05\n"
+            for d in days for b, w in waves.items())
+        self.run_paper({"phot.csv": reference}, mw_ebv=0.3, mw_ext="no", host_ext="no")
+        self.run_paper({"uvot.csv": swift}, B, mw_ext="yes", host_ext="no")
+        audit = [r for r in self.audit() if r["row_id"].startswith(B)]
+        self.assertEqual({(r["system"], r["flag"]) for r in audit}, {("Vega", "mwCor|sysFit")})
+        for r in audit:
+            self.assertAlmostEqual(float(r["residual_if_vega_mag"]), 0, places=2)
+
+
+class LabelTests(ReaderCase):
+    def labels(self, names, columns="filter,mag,mag_err", rest=",15,.1"):
+        lines = [f"{59001 + i},{name}{rest}\n" for i, name in enumerate(names)]
+        text = f"MJD,{columns}\n" + "".join(lines)
+        return self.run_paper({"phot.csv": text})
+
+    def test_primed_and_zs_labels(self):
+        names = ["up", "gp", "rp", "ip", "zs", "LCO_gp", "LCO_zs", "g'"]
+        rows = self.labels(names)
+        self.assertEqual([r["Filter"] for r in rows], ["u", "g", "r", "i", "z", "g", "z", "g"])
+        self.assertTrue(all(float(r["Magnitude"]) == 15 and r["Flux"] for r in rows))
+        self.assertEqual([r["Telescope"] for r in rows[4:7]], ["unknown", "LCO", "LCO"])
+        self.assertEqual([r["filter_pub"] for r in self.master()], names)
+        self.assertEqual([r["reported_filter"] for r in self.audit()], names)
+
+    def test_gaia_and_other_labels_do_not_match(self):
+        names = ["RP", "BP", "G", "GP", "ZS", "zp", "G_rp", "Gaia_rp", "J-K", "K'", "2MASS_K"]
+        rows = self.labels(names)
+        self.assertEqual({r["Filter"] for r in rows}, {"Unk"})
+        self.assertEqual([r["Filter"] for r in self.labels(["bp", "rp"])], ["Unk", "Unk"])
+        self.assertEqual([r["Filter"] for r in self.labels(["bp", "LCO_rp"])], ["Unk", "r"])
+
+    def test_primed_headings_are_left_out(self):
+        self.run_paper({"phot.csv": "MJD,g,g_err,gp,rp,rp_err,ip,zp\n59001,15,.1,1,2,.1,3,25\n"})
+        self.assertEqual([r["filter_pub"] for r in self.master()], ["g"])
+        self.assertRegex(self.log.getvalue(), r"not read as photometry: gp, rp, ip\n")
+
+    def test_k_is_not_ks(self):
+        rows = self.labels(["K", "Ks", "K_s"])
+        self.assertEqual([r["Filter"] for r in rows], ["K", "Ks", "Ks"])
+        self.assertEqual([float(r["Magnitude"]) for r in rows], [16.9, 16.85, 16.85])
+        self.assertEqual([r["wavelength_A"] for r in self.audit()], ["22010", "21590", "21590"])
+
+    def test_y_needs_a_stated_system(self):
+        text = "MJD,filter,magsys,mag,mag_err\n59001,Y,AB,15,.1\n59002,Y,Vega,15,.1\n59003,Y,,15,.1\n" \
+               "59004,Y,,>18,\n59005,y,,15,.1\n"
+        rows = self.run_paper({"phot.csv": text})
+        self.assertEqual([r["Filter"] for r in rows], ["Y", "Y", "Unk", "Unk", "y"])
+        self.assertEqual([r["flag"] for r in rows], ["ext?", "ext?", "noSys", "natLim|noSys", "ext?"])
+        self.assertEqual([float(r["Magnitude"]) for r in rows], [15, 15.634, 15, 18, 15])
+        self.assertEqual([bool(r["Flux"]) for r in rows], [True, True, False, False, True])
+        self.assertIn("both AB and Vega", self.master()[2]["warning"])
+        self.assertEqual(self.labels(["Y"], "filter,flux (uJy),flux_err")[0]["Filter"], "Y")
+
+    def test_y_and_k_headings(self):
+        self.run_paper({"phot.csv": "MJD,J,J_err,K,K_err,Ymag\n59001,15,.1,14,.1,16\n"})
+        self.assertEqual({r["filter_pub"] for r in self.master()}, {"J", "K", "Y"})
+        self.run_paper({"phot.csv": "MJD,J,J_err,K,Y\n59001,15,.1,14,16\n"})
+        self.assertEqual({r["filter_pub"] for r in self.master()}, {"J"})
+
+    def test_wise_and_swift_labels_are_unchanged(self):
+        rows = self.labels(["W1", "W2", "UVW1", "Swift_W1", "Swift_V"])
+        self.assertEqual([r["Filter"] for r in rows], ["W1", "W2", "UVW1", "UVW1", "UVOT.V"])
 
 
 if __name__ == "__main__":

@@ -21,7 +21,7 @@ from scipy.linalg import cho_factor, cho_solve
 
 from . import combine as merge
 from . import space
-from .metadata import CAMERA_NOTE, TITLE_NOTE, infer
+from .metadata import CAMERA_NOTE, SYSTEM_NOTE, TITLE_NOTE, infer
 from .project import Project
 
 AB0 = (0 * u.ABmag).to_value(u.uJy)
@@ -41,6 +41,7 @@ FIELDS = [
     "included",
 ]
 # AB minus Vega. Johnson/Cousins and 2MASS approximations (Blanton & Roweis),
+# WFCAM Y and K (Hewett et al. 2006, MNRAS 367, 454, Table 7),
 # WISE All-Sky IV.4.h Table 3, and the Swift/UVOT calibration digest.
 STANDARD = {
     "U": 0.79,
@@ -48,12 +49,16 @@ STANDARD = {
     "V": 0.02,
     "R": 0.21,
     "I": 0.45,
+    "Y": 0.634,
     "J": 0.91,
     "H": 1.39,
+    "K": 1.900,
     "Ks": 1.85,
     "W1": 2.699,
     "W2": 3.339,
 }
+# States in which the extinction treatment of the published value is known.
+KNOWN_TREATMENT = {"as_published", "restored", "corrected"}
 UVOT = {"U": 1.02, "B": -0.13, "V": -0.01, "UVW1": 1.51, "UVM2": 1.69, "UVW2": 1.73}
 
 # Thresholds for deciding whether unlabelled Swift magnitudes are AB or Vega. They are looser than
@@ -162,6 +167,7 @@ class Point:
     project: Project
     ab: float = 0.0
     mw: float = 0.0
+    removed: float = 0.0  # estimated Milky Way extinction that the authors already removed
     restore: float = 0.0  # native -> observed, excluding system change
     state: str = "uncertain"
     offset: float = 0.0  # additive in magnitude
@@ -231,6 +237,8 @@ class Point:
         shown = (
             ("synth", self.row["is_synthetic"] == "yes"),
             ("title?", TITLE_NOTE in note),
+            ("mwCor", self.state == "corrected"),
+            ("noSys", SYSTEM_NOTE in note),
             ("sys?", result == "assumed"),
             ("sysFit", result == "chosen"),
             ("cam?", CAMERA_NOTE in note),
@@ -348,11 +356,14 @@ def prepare(r, project):
         p.extra = max(p.extra, 0.03)
     if p.system == "Vega":
         p.extra = max(p.extra, 0.02)
-    if project.ebv and not G23.x_range[0] <= 1e4 / p.wave <= G23.x_range[1]:
+    status = r["mag_obs_status"]
+    treatment = r["mw_ext"], r["host_ext"]
+    corrected = project.ebv and status == "not_restorable" and treatment == ("yes", "no")
+    covered = G23.x_range[0] <= 1e4 / p.wave <= G23.x_range[1]
+    if project.ebv and not covered and not corrected:
         p.reason = "law"
         return p
-    p.mw = extinction(p.wave, project.ebv, project.rv)
-    status = r["mag_obs_status"]
+    p.mw = extinction(p.wave, project.ebv, project.rv) if covered else 0.0
     if status in {"restored", "as_published"}:
         p.restore = float(r["mag_obs"]) - native
         p.state = status
@@ -360,6 +371,10 @@ def prepare(r, project):
         amounts = dict(v.split("=") for v in r["ext_per_band"].split(";"))
         p.restore = float(amounts[r["filter_pub"]])
         p.state = "restored"
+    elif corrected:
+        # Already on the scale of the final table. Do not subtract the extinction again.
+        p.removed, p.mw = p.mw, 0.0
+        p.state = "corrected"
     elif status == "not_restorable":
         p.reason = "law"
         return p
@@ -577,8 +592,8 @@ def compare(points, anchors=False):
         p.pred, p.sigma, p.support, p.reference = None, None, 0, ""
     for sample in group([p for p in points if usable(p)], lambda p: p.band).values():
         if anchors:
-            ref = [p for p in sample if p.state in {"as_published", "restored"}]
-            predict(ref, [p for p in sample if p.state not in {"as_published", "restored"}])
+            ref = [p for p in sample if p.state in KNOWN_TREATMENT]
+            predict(ref, [p for p in sample if p.state not in KNOWN_TREATMENT])
         else:
             predict(sample, sample)
             predict(sample, [p for p in sample if p.pred is None], internal=True)
@@ -791,8 +806,13 @@ def trusted(p):
 
 
 def observed_mag(p):
-    """AB magnitude before the foreground correction applied here."""
-    return p.mag + p.mw
+    """AB magnitude without any Milky Way correction, by the authors or applied here."""
+    return p.mag + p.mw + p.removed
+
+
+def as_ab_magnitude(p):
+    """Published value read as AB, without any Milky Way correction."""
+    return p.native + p.restore + p.removed
 
 
 def at_epoch(p, refs):
@@ -811,7 +831,7 @@ def at_epoch(p, refs):
 def possible_dust(p):
     """Largest E(B-V) the authors may have removed from this table."""
     r = p.row
-    if p.state in {"restored", "as_published"}:
+    if p.state in KNOWN_TREATMENT:
         return 0.0
     known = (number(r.get("mw_ebv")) or p.project.ebv) + number(r.get("host_ebv"))
     return max(SWIFT_DUST_EBV, known)
@@ -838,7 +858,7 @@ def compare_same_filter(p, refs, own):
     if not match:
         return
     mag, sigma, papers = match
-    difference = p.native + p.restore - mag
+    difference = as_ab_magnitude(p) - mag
     offset, sigma = UVOT[p.band.removeprefix("UVOT.")], math.hypot(sigma, p.err)
     vote = judge_system(difference, sigma, offset, extinction(p.wave, possible_dust(p), p.project.rv))
     return vote, difference, difference + offset, sigma, papers, f"{p.band} in the same filter"
@@ -866,7 +886,7 @@ def compare_nearby(p, refs, own):
         mag = blue[1] + weight * (red[1] - blue[1])
         sigma = math.hypot(max(blue[2], red[2]), SWIFT_CURVATURE)
         papers, name = blue[3] | red[3], f"{blue[4]} and {red[4]}"
-    difference = p.native + p.restore - mag
+    difference = as_ab_magnitude(p) - mag
     offset, sigma = UVOT[p.band.removeprefix("UVOT.")], math.hypot(sigma, p.err)
     vote = judge_system(difference, sigma, offset, extinction(p.wave, possible_dust(p), p.project.rv))
     return vote, difference, difference + offset, sigma, papers, f"{p.band} from {name}"
@@ -890,7 +910,7 @@ def compare_blue_limit(p, refs, own):
         q = sample[0]
         mag, sigma, papers = match
         limit = -5 * math.log10(q.wave / p.wave)
-        as_ab = p.native + p.restore - mag - limit
+        as_ab = as_ab_magnitude(p) - mag - limit
         as_vega = as_ab + offset - (UVOT[q.band.removeprefix("UVOT.")] if origin else 0)
         if papers == {p.paper}:
             # Within one paper both filters had the same treatment. Only an excess correction counts.
@@ -1102,7 +1122,7 @@ def series_conflicts(points):
     independently restored passband. This check never transfers a color offset.
     """
     compare(points)
-    anchors = [p for p in points if usable(p) and p.state in {"as_published", "restored"}]
+    anchors = [p for p in points if usable(p) and p.state in KNOWN_TREATMENT]
     for key, sample in group([p for p in points if usable(p)], lambda p: p.key).items():
         residuals = [p.mag - p.pred for p in sample if p.reference == "independent" and p.t > 3]
         if len(residuals) < 6 or abs(np.median(residuals)) < 0.70:
@@ -1232,6 +1252,9 @@ def write_tables(folder, points, stats):
                 "residual_if_ab_mag",
                 "residual_if_vega_mag",
                 "system_reference",
+                "mw_ext",
+                "host_ext",
+                "extinction_evidence",
             ]
         )
         for n, p in enumerate(points, 1):
@@ -1315,6 +1338,9 @@ def write_tables(folder, points, stats):
                         check.ab_residual,
                         check.vega_residual,
                         check.references,
+                        r["mw_ext"],
+                        r["host_ext"],
+                        r.get("extinction_evidence", ""),
                     ],
                 )
             )
@@ -1333,6 +1359,26 @@ EXCLUSION_REASONS = {
     "seq": "inconsistent sequence",
     "out": "outlier",
 }
+
+
+def report_extinction(points, project, report):
+    """Say once per paper what to do when the extinction treatment limits the calibration."""
+    for paper, sample in group([p for p in points if not p.native_only], lambda p: p.paper).items():
+        unknown = [p for p in sample if p.mw and p.row["mw_ext"] == "unknown" and not p.reason]
+        if unknown:
+            report(
+                f"  WARNING {paper} | E(B-V) = {project.ebv:g} was applied to {len(unknown):,} rows, but "
+                "the paper's extinction treatment is unknown. If they are already corrected, this corrects "
+                'them twice. State it with process_paper(..., mw_ext="yes" or "no", host_ext="yes" or "no")'
+            )
+        rejected = {(p.row["mw_ext"], p.row["host_ext"]) for p in sample if p.reason == "law"}
+        if ("yes", "no") in rejected and not project.ebv:
+            report(f"  {paper} | already corrected for Milky Way extinction. Set mw_ebv to use the values")
+        if ("yes", "unknown") in rejected:
+            report(
+                f"  {paper} | already corrected for extinction, and the host treatment is unknown. If the "
+                'host was not corrected, use host_ext="no" and set mw_ebv'
+            )
 
 
 def main(*, project, rebuild=False, report=print):
@@ -1372,6 +1418,7 @@ def main(*, project, rebuild=False, report=print):
     rejected = Counter((p.paper, p.reason) for p in points if p.reason)
     for (paper, reason), count in rejected.most_common():
         report(f"    {paper} | rejected {count:,} | {EXCLUSION_REASONS[reason]} ({reason})")
+    report_extinction(points, project, report)
     for (series, band, result), rows in sorted(
         group(
             [

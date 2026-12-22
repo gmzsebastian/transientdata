@@ -14,12 +14,15 @@ extinction. Both are zero by default. Flux densities follow from the AB zero poi
 
 ## Phase zero
 
-Phase zero, `reference_mjd`, sets which rows are used. Measurements before it are rejected, and remain
-in the master table.
+By default, phase zero is the first detection of any paper. For SN 2023ixf, the two papers of the
+[quick start](../quickstart.md) give MJD 60082.853. An upper limit is not a detection, and neither is a flux below 3 times its
+error, or without an error. Those that are earlier than phase zero stay in the final table. In this example there are 9, the
+first on MJD 60081.316.
 
-By default it is the earliest measurement of any paper. **This can be an upper limit**, as for SN 2023ixf, where
-the two papers of the [quick start](../quickstart.md) give MJD 60081.316, a non-detection from ZTF. If you know the
-explosion date, set it:
+If no paper has a detection, phase zero is the earliest measurement, and the log says that it comes from a limit.
+
+If you know the explosion date, set it with `reference_mjd`. **All measurements before it are then rejected**, including upper
+limits, and remain in the master table:
 
 ```python
 process_paper(bibcode, target="SN2023ixf", reference_mjd=60082.75)
@@ -27,7 +30,7 @@ process_paper(bibcode, target="SN2023ixf", reference_mjd=60082.75)
 
 The value is remembered. Use `reference_mjd="first"` to go back to the default.
 
-Tables with a doubtful title never set phase zero. If a target has no other tables, the package looks for one
+Tables with a doubtful title never set phase zero, and their detections before it are rejected. If a target has no other tables, the package looks for one
 clear explosion date in the paper's LaTeX, and prints the sentence that it used. If there is none, it asks you for
 `reference_mjd`.
 
@@ -38,7 +41,8 @@ If the paper states the system, that is always used. If not:
 | Filters | Assumed system |
 | --- | --- |
 | `u g r i z y`, ATLAS `c o` | AB |
-| `U B V R I`, `J H Ks`, WISE `W1 W2` | Vega |
+| `U B V R I`, `J H K Ks`, WISE `W1 W2` | Vega |
+| `Y` | None. Not calibrated, and flagged `noSys` |
 | Swift UVOT | AB or Vega, [chosen by comparison](#swift-magnitudes-without-a-system) |
 | HST and JWST | AB, flagged `sys?` |
 
@@ -79,15 +83,37 @@ process_paper(bibcode, target="SN2023ixf", mw_ebv=0.0077)
 
 The value is remembered. Use `mw_ebv=0` to turn it off.
 
+Some papers publish values that are already corrected. The package looks for an
+[explicit statement in the table](tables.md#columns). You can also state it for each paper, which takes priority:
+
+```python
+process_paper(bibcode, target="SN2023ixf", mw_ext="yes", host_ext="no")
+```
+
+What happens depends on what is known:
+
+| Milky Way | Host | With `mw_ebv` above 0 | With `mw_ebv=0` |
+| --- | --- | --- | --- |
+| no | no | Corrected | Used as published |
+| unknown | no or unknown | Corrected, flagged `ext?`, with a warning in the log | Used as published, flagged `ext?` |
+| no | unknown | Corrected, flagged `ext?` | Used as published, flagged `ext?` |
+| yes | no | Used as published, flagged `mwCor` | Rejected (`law`) |
+| yes | yes or unknown | Rejected (`law`) | Rejected (`law`) |
+| no or unknown | yes | Rejected (`law`) | Rejected (`law`) |
+
+The rejected rows can be used if you give the correction made by the authors as
+[`extinction_mag`](../reference/project-file.md#extinction-corrected-by-the-authors), so that it can be undone.
+
 :::{warning}
-The package does not know whether published magnitudes were already corrected. It treats them as uncorrected
-and flags them `ext?`. If the authors did correct them, `mw_ebv` would correct them twice. Check each paper before
-setting it.
+If the treatment is unknown, `mw_ebv` is still applied. If the authors did correct their values, this corrects them twice.
+The log prints one warning for each paper in this situation. Check the paper and state its treatment.
 :::
 
-For rows flagged `ext?`, the size of the possible correction is also added in quadrature to the magnitude error.
-Once you have checked a paper, you can [say so in the project file](projects.md#correct-an-automatic-mapping), and the
-flag and the extra error go away.
+"Corrected for Galactic extinction" says nothing about the host, so the host is unknown and the rows are rejected. If the
+host was not corrected, state `host_ext="no"`.
+
+For rows flagged `ext?`, the size of the possible correction is also added in quadrature to the magnitude error. Once you
+state the treatment of a paper, the flag and the extra error go away. Rows flagged `mwCor` do not get this error.
 
 Host extinction is never corrected.
 

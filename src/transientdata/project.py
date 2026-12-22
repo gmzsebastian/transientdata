@@ -8,12 +8,21 @@ import math
 import re
 import shutil
 import tempfile
+import warnings
 from dataclasses import dataclass, replace
 from decimal import Decimal, InvalidOperation
 from pathlib import Path
 
 PACKAGE = Path(__file__).resolve().parent
 RECIPE = "transientdata.json"
+# Epochs saved for each paper, in the order they are used for an automatic phase zero.
+EPOCHS = {
+    "first_detection_mjd": "first detection",
+    "first_limit_mjd": "from an upper limit or non-significant flux, no paper has a detection",
+    "text_mjd": "stated in the paper text",
+}
+# Earlier versions saved the earliest measurement under this name, even if it was a limit.
+OLD_EPOCH = "first_mjd"
 
 
 def object_key(value: str) -> str:
@@ -53,6 +62,7 @@ class Project:
     fingerprint: str
     sources: Path
     workdir: Path
+    automatic: bool = False  # phase zero was found from the papers
 
     @property
     def output(self):
@@ -96,7 +106,33 @@ def load_project(
     """
     path = Path(path).expanduser().resolve()
     raw = json.loads(path.read_text(encoding="utf-8"), object_pairs_hook=unique_keys)
-    return project_from_mapping(raw, path.parent, papers_dir=papers_dir, output_dir=output_dir)
+    project = project_from_mapping(raw, path.parent, papers_dir=papers_dir, output_dir=output_dir)
+    if project.automatic and any(OLD_EPOCH in paper for paper in project.papers.values()):
+        warnings.warn(
+            f"{path} is from an earlier version. Phase zero is the earliest measurement, which may be "
+            "an upper limit. Run process_paper again for any of its papers to use the first detection",
+            stacklevel=2,
+        )
+    return project
+
+
+def automatic_epoch(papers):
+    """Phase zero from the epochs saved for the papers, and what it is based on."""
+    old = [code for code, paper in papers.items() if OLD_EPOCH in paper]
+    if old and any(key in paper for paper in papers.values() for key in EPOCHS if key != "text_mjd"):
+        raise ValueError(
+            f"{OLD_EPOCH} of {', '.join(old)} is from an earlier version and may be an upper limit. "
+            "Run process_paper again for any paper of this target to update it"
+        )
+    labels = {OLD_EPOCH: "earliest measurement"} | EPOCHS if old else EPOCHS
+    for key, label in labels.items():
+        if values := [Decimal(paper[key]) for paper in papers.values() if key in paper]:
+            return min(values), label
+    # Every table of every paper has a doubtful title.
+    raise ValueError(
+        "No table can set phase zero reliably, and the LaTeX source gives no clear date. "
+        "Supply reference_mjd"
+    )
 
 
 def project_from_mapping(raw, root, *, papers_dir=None, output_dir=None):
@@ -137,24 +173,14 @@ def project_from_mapping(raw, root, *, papers_dir=None, output_dir=None):
     papers = raw["papers"]
     if not isinstance(papers, dict) or not papers:
         raise ValueError("Configure at least one publication")
-    epochs = []
-    if target["reference_mjd"] == "first":
+    reference = target["reference_mjd"]
+    automatic = reference == "first"
+    if automatic:
         try:
-            # Prefer measured epochs. The date stated in a paper's text is the fallback.
-            for key in ("first_mjd", "text_mjd"):
-                epochs = epochs or [Decimal(p[key]) for p in papers.values() if key in p]
-        except (InvalidOperation, TypeError, ValueError) as exc:
+            reference, _ = automatic_epoch(papers)
+        except (InvalidOperation, TypeError) as exc:
             raise ValueError("Invalid epoch, limit window or foreground settings") from exc
-        # A paper has no first_mjd when all of its tables have a doubtful title.
-        if not epochs:
-            raise ValueError(
-                "No table can set phase zero reliably, and the LaTeX source gives no clear date. "
-                "Supply reference_mjd"
-            )
     try:
-        reference = target["reference_mjd"]
-        if reference == "first":
-            reference = min(epochs)
         t0 = Decimal(str(reference))
         days = Decimal(str(target.get("pre_limit_days", 0)))
         ebv, rv = float(target["mw_ebv"]), float(target.get("rv", 3.1))
@@ -205,6 +231,7 @@ def project_from_mapping(raw, root, *, papers_dir=None, output_dir=None):
         digest,
         sources,
         workdir,
+        automatic,
     ).paths()
 
 
@@ -259,11 +286,15 @@ def save_products(project, stage, config):
         raise
 
 
-def process(code, *, target, output_dir, reference_mjd, mw_ebv, offline, refresh, report):
+def process(
+    code, *, target, output_dir, reference_mjd, mw_ebv, mw_ext, host_ext, offline, refresh, report
+):
     """Rebuild a single consistent project from the last successful paper mappings."""
     from . import download, finalize, tables
 
     download.check_bibcode(code)
+    if {mw_ext, host_ext} - {None, "yes", "no", "unknown"}:
+        raise ValueError("Use yes, no or unknown for mw_ext and host_ext")
     base = Path(output_dir).expanduser().resolve()
     named = target is not None
     root = target_folder(base, target) if named else base / code
@@ -277,7 +308,10 @@ def process(code, *, target, output_dir, reference_mjd, mw_ebv, offline, refresh
         if not named:
             raise ValueError(f"{root} belongs to a named target. Use a different output_dir.")
         config = json.loads(recipe.read_text(encoding="utf8"), object_pairs_hook=unique_keys)
-        previous = project_from_mapping(config, root)
+        # The epochs saved by an earlier version are updated below, so do not check them here.
+        previous = project_from_mapping(
+            {**config, "target": {**config["target"], "reference_mjd": 0}}, root
+        )
         if not previous.matches(target):
             raise ValueError(f"{recipe} belongs to {previous.name!r}, not {target!r}")
         target = previous.name
@@ -311,12 +345,18 @@ def process(code, *, target, output_dir, reference_mjd, mw_ebv, offline, refresh
             paper = download.fetch(
                 code, base, folder=root.name, offline=offline, refresh=refresh, report=report
             )
-            settings["name"], papers[code] = tables.discover(paper, target=target, report=report)
+            saved = papers.get(code, {})
+            stated = {
+                key: value or saved.get(key)
+                for key, value in (("mw_ext", mw_ext), ("host_ext", host_ext))
+                if value or saved.get(key)
+            }
+            settings["name"], papers[code] = tables.discover(
+                paper, target=target, stated=stated, report=report
+            )
+            tables.update_epochs(config, root, report)
             project = project_from_mapping(config, root)
-            measured = any("first_mjd" in paper for paper in papers.values())
-            epoch = "earliest measurement" if measured else "stated in the paper text"
-            if settings["reference_mjd"] != "first":
-                epoch = "specified"
+            epoch = automatic_epoch(papers)[1] if project.automatic else "specified"
             report(f"{project.name} | phase zero MJD {project.t0} ({epoch}), E(B-V) = {project.ebv:g}")
             report(f"Rebuilding {len(papers)} paper{'s' if len(papers) != 1 else ''} from local files")
             finalize.main(project=replace(project, workdir=stage), rebuild=True, report=report)

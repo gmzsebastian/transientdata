@@ -19,7 +19,7 @@ together, since both are needed to add another paper.
 | `Magnitude` | AB magnitude, or the published magnitude for uncalibrated rows |
 | `Magnitude Error` | Published error with the calibration terms added. Empty for upper limits |
 | `Flux`, `Flux Error` | Flux density in µJy. Empty for uncalibrated rows |
-| `Filter` | Filter name. Swift optical filters are `UVOT.U`, `UVOT.B` and `UVOT.V` |
+| `Filter` | Filter name. `Clear` and `Unk` are not calibrated. Swift optical filters are `UVOT.U`, `UVOT.B` and `UVOT.V` |
 | `Telescope`, `Instrument` | As published or taken from the filter label. `unknown` if not given |
 | `Upper Limit` | `True` if the value is a limit |
 | `bibcode` | Paper that published the measurement |
@@ -36,7 +36,7 @@ equal to `True` separately, and leave out those with the filter `Clear` or `Unk`
 | Flag | Meaning |
 | --- | --- |
 | `ok` | No concerns |
-| `ext?` | The paper's extinction treatment is unknown. Common, since tables rarely state it |
+| `ext?` | The paper's extinction treatment is unknown. Common, since tables rarely state it. [State it](calibration.md#extinction) if you know it |
 | `infer` | The magnitude system was not stated, and the usual one for the filter was used |
 | `flux` | The paper gives a flux density |
 | `limit` | Upper limit |
@@ -54,6 +54,8 @@ These flags mark an assumption that can matter, and are always shown. A row can 
 | `cam?` | HST or JWST filter without a stated camera. Nominal values were used |
 | `synth` | Synthetic photometry from observed spectra |
 | `title?` | The table's title also mentions other data, such as the progenitor |
+| `mwCor` | The authors already corrected the value for Milky Way extinction, so `mw_ebv` was not applied |
+| `noSys` | `Y` magnitude without a stated system. Published magnitude, not calibrated |
 
 Only one of the flags in the first table is shown, so `ext?` can hide `infer`. The audit has both facts in
 `correction_state` and `system_basis`.
@@ -131,7 +133,9 @@ Published as 11.17 0.02 LCO_V Vega
 | `ab_minus_native` | Offset added to convert to AB |
 | `restoration_mag` | Extinction added back to undo the paper's correction |
 | `foreground_mag` | Milky Way extinction subtracted |
-| `correction_state` | `as_published`, `restored`, `uncertain`, `inferred` or `native` |
+| `correction_state` | `as_published`, `restored`, `corrected` (by the authors), `uncertain`, `inferred` or `native` |
+| `mw_ext`, `host_ext` | Whether the published value was corrected for Milky Way and host extinction: `yes`, `no` or `unknown` |
+| `extinction_evidence` | The words in the table that decided it, or that you stated it |
 | `added_sigma_mag` | Error added in quadrature |
 | `timing_error_days` | Error of the time, if known |
 | `limit_sigma` | Significance of an upper limit, if known |

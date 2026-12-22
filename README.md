@@ -65,6 +65,8 @@ have more than one, joined by `|`. The audit gives the evidence.
 | `cam?` | HST or JWST filter without a stated camera, using nominal values |
 | `synth` | Synthetic photometry from observed spectra, never used as a reference |
 | `title?` | The table title also mentions other data, such as the progenitor |
+| `mwCor` | Already corrected for Milky Way extinction by the authors, so `mw_ebv` was not applied |
+| `noSys` | `Y` magnitude without a published system. It could be AB or Vega, so it is not calibrated |
 
 The target folder contains the following files.
 
@@ -88,16 +90,21 @@ remain separate and retain their bibcodes.
   an object column is assigned to the supplied target.
 - Pass `output_dir="..."` to place the target or bibcode folder elsewhere.
 - Use `offline=True` to reuse cached downloads or `refresh=True` to fetch again.
-- By default the earliest measurement across all papers sets phase zero.
+- By default the first detection across all papers sets phase zero. Upper limits do
+  not count, and neither do fluxes below 3 times their error. Both are kept if they
+  are earlier. If no paper has a detection, the earliest measurement is used.
   Tables with a doubtful title, such as pre-explosion data, never set it. If a
   target has no other tables, the phase zero or explosion date stated in the
-  paper's LaTeX is used. Upper limits before phase zero are kept from tables that
-  mix supernova and other data.
+  paper's LaTeX is used.
   Set `reference_mjd` to fix that epoch and exclude earlier measurements.
   The default applies no additional foreground extinction correction.
   Use `mw_ebv` when an additional correction is appropriate. Both settings
   apply to the whole target and persist across calls. Set `reference_mjd="first"`
   to restore automatic phase zero or `mw_ebv=0` to turn off the extra correction.
+- Use `mw_ext` and `host_ext` to state whether this paper's values are already corrected
+  for Milky Way and host extinction, with `"yes"`, `"no"` or `"unknown"`. Without them, the
+  package looks for an explicit statement in the table. If there is none, `mw_ebv`
+  is applied and the log prints a warning. The values are remembered for that paper.
 
 ## Coverage
 

@@ -308,7 +308,7 @@ class ProcessPaperTests(unittest.TestCase):
         self.assertTrue(all(self.a not in call.args[0] for call in self.request.call_args_list))
         self.assertEqual([r["bibcode"] for r in read(path)], [self.b, self.a])
         master = self.folder / "master_photometry.csv"
-        self.assertEqual([r["phase_days"] for r in read(master)], ["0", "1"])
+        self.assertEqual([r["phase_days"] for r in read(master)], ["-1", "0"])
         self.assertEqual({r["target_name"] for r in read(master)}, {self.name})
         self.assertEqual(len(read(self.folder / "calibration_audit.csv")), 2)
         before = master.read_bytes()

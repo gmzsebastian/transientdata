@@ -7,6 +7,7 @@ from . import space
 # Warnings that also have to be visible in the flag column of the final table.
 TITLE_NOTE = "Table title also describes other data"
 CAMERA_NOTE = "Camera not stated, nominal filter values used"
+SYSTEM_NOTE = "Magnitude system not stated, and this filter is published in both AB and Vega"
 SYSTEMS = {
     "ab": "AB", "abmag": "AB", "vega": "Vega", "vegamag": "Vega", "st": "ST", "stmag": "ST",
 }
@@ -40,18 +41,23 @@ def infer(r):
 
 
 # Approximate passband centers in Angstrom for tables with no transmission curves.
+# Y and K are the WFCAM effective wavelengths in Table 7 of Hewett et al. (2006, MNRAS 367, 454).
 OPTICAL = {
     "u": 3551, "g": 4686, "r": 6165, "i": 7481, "z": 8931, "y": 9620,
     "U": 3650, "B": 4450, "V": 5510, "R": 6580, "I": 8060,
-    "J": 12350, "H": 16620, "Ks": 21590, "W1": 33526, "W2": 46028,
+    "Y": 10305, "J": 12350, "H": 16620, "K": 22010, "Ks": 21590, "W1": 33526, "W2": 46028,
     "c": 5330, "o": 6790,
 }
 UVOT = {"UVW2": 1928, "UVM2": 2246, "UVW1": 2600, "U": 3465, "B": 4392, "V": 5468}
+# Labels of the primed Sloan filters and of the Pan-STARRS z filter, such as those used by LCO.
+# Case matters, since RP, BP and G are Gaia filters.
+SLOAN = {"up": "u", "gp": "g", "rp": "r", "ip": "i", "zs": "z"}
 
 
-def passband(label, telescope, instrument, caption=""):
+def passband(label, telescope, instrument, caption="", gaia=False):
     """Interpret common filter labels, preserving case and the publishing facility.
 
+    Set gaia when the same table has a BP filter, so that rp alone could be Gaia RP.
     The last value returned is True when an HST or JWST camera had to be assumed.
     """
     import re
@@ -79,6 +85,13 @@ def passband(label, telescope, instrument, caption=""):
         band = {"orange": "o", "cyan": "c"}.get(band.casefold(), band)
         if name == "K_s":
             prefix = ""
+        # J-K is a color, and G_rp is a Gaia filter.
+        clear = prefix not in {*OPTICAL, *SLOAN, "G", "bp", "BP"} and "gaia" not in context
+        if clear and not (band == "rp" and gaia and not context.strip()):
+            band = SLOAN.get(band, band)
+        # K' and the K band of 2MASS are not the K filter.
+        if band in {"K", "Y"} and (not clear or label.strip()[-1] in "'′" or "2mass" in context):
+            band = ""
         if prefix and prefix.casefold() not in {"sdss", "sloan", "johnson", "cousins", "2mass"}:
             telescope = telescope or prefix
     if band.casefold() in {"open", "clear", "unfiltered", "unf"}:
@@ -90,6 +103,8 @@ def passband(label, telescope, instrument, caption=""):
         info = (band, f"{family}.{band}", "filtered", str(wave))
         # Swift has no safe default. Assume AB here, and compare with other data at calibration.
         system = "AB" if swift or band in {"u", "g", "r", "i", "z", "y", "c", "o"} else "Vega"
+        # Y is published in both systems.
+        system = "unknown" if band == "Y" else system
     else:
         info = (label, label, "unknown", "")
         system = "unknown"

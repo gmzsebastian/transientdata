@@ -24,8 +24,10 @@ Vega offset for the filter, so magnitudes stated as Vega are excluded with the f
 | `V` | 5510 | Vega | 0.02 |
 | `R` | 6580 | Vega | 0.21 |
 | `I` | 8060 | Vega | 0.45 |
+| `Y` | 10305 | None | 0.634 |
 | `J` | 12350 | Vega | 0.91 |
 | `H` | 16620 | Vega | 1.39 |
+| `K` | 22010 | Vega | 1.900 |
 | `Ks` | 21590 | Vega | 1.85 |
 | `W1` | 33526 | Vega | 2.699 |
 | `W2` | 46028 | Vega | 3.339 |
@@ -33,10 +35,16 @@ Vega offset for the filter, so magnitudes stated as Vega are excluded with the f
 | `o` | 6790 | AB | — |
 
 `Rc`, `Ic` and `K_s` are read as `R`, `I` and `Ks`. `cyan` and `orange` are read as `c` and `o`. Primes are ignored, so
-`g'` is read as `g`.
+`g'` is read as `g`. In a filter column, `up`, `gp`, `rp` and `ip` are read as `u`, `g`, `r` and `i`, and `zs` as `z`. Labels are
+case-sensitive, and Gaia filters are not supported.
+
+`Y` is not the same filter as `y`. It is published in both AB and Vega, so it is only calibrated if the table gives the
+system. `K` is not the same filter as `Ks`. `K'` and the K band of 2MASS are not read as `K`.
 
 The offsets are the Johnson-Cousins and 2MASS approximations of Blanton & Roweis (2007), and the values in the WISE
-All-Sky release documentation.
+All-Sky release documentation. The wavelengths and offsets of `Y` and `K` are those of the UKIRT WFCAM filters in Table 7 of
+[Hewett et al. (2006)](https://ui.adsabs.harvard.edu/abs/2006MNRAS.367..454H). `Y` filters differ between telescopes, so for
+another one it is better to define your own.
 
 ## Swift UVOT
 

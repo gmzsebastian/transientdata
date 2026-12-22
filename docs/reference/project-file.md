@@ -17,8 +17,9 @@ spelling there. See [project files](../guide/projects.md) for an introduction.
 | `fit` | | Turn on the [comparison between papers](../guide/calibration.md#optional-comparison-between-papers). Default `false` |
 | `foreground_source` | | Free text, for the origin of `mw_ebv` |
 
-The files written by `process_paper` can have `"reference_mjd": "first"`. This uses the `first_mjd` that it saved for each
-paper.
+The files written by `process_paper` can have `"reference_mjd": "first"`. This uses the epochs that it
+[saved for each paper](#settings-written-by-process_paper). Upper limits and non-significant fluxes before phase zero are then
+kept, whatever the value of `pre_limit_days`.
 
 Write a decimal number as text, such as `"59000.25"`, to keep its digits exactly.
 
@@ -127,11 +128,24 @@ before applying its own Milky Way correction:
 ```
 
 The values cover all of the corrections marked `yes`. If they are missing, the rows are excluded with the flag `law`,
-because the observed magnitude cannot be recovered.
+because the observed magnitude cannot be recovered. The exception is a table corrected for the Milky Way and not for the host,
+when `mw_ebv` is above 0. Its values are used as published, with the flag `mwCor`.
 
 ### Settings written by `process_paper`
 
 `transientdata.json` has a few more. `auto` turns on the automatic reading of filter names, in place of `registry` and
 `filters`. `caption`, `row_label`, `set_aside`, `title_warning` and `keep_early_limits` record what was decided from a
 [table's title](../guide/tables.md#tables-about-something-else). For example, delete `set_aside` to use a table that was
-wrongly set aside.
+wrongly set aside. `extinction_evidence` has the words that decided `mw_ext` and `host_ext`.
+
+Each paper also has the epochs used by an automatic phase zero. Only one of the first two is present:
+
+| Setting | Meaning |
+| --- | --- |
+| `first_detection_mjd` | First detection |
+| `first_limit_mjd` | Earliest measurement, in a paper without detections. Used only if no paper has a detection |
+| `text_mjd`, `text_source` | Date stated in the LaTeX, when every table has a doubtful title |
+| `mw_ext`, `host_ext` | What you stated in `process_paper`. Delete them to use what the tables say again |
+
+Earlier versions saved `first_mjd`, the earliest measurement, which could be an upper limit. `process_paper` replaces it
+in all papers the next time it runs. A file that mixes it with the new settings is refused.

@@ -4,7 +4,10 @@
 
 - a table has unusual column names, or gives phases instead of dates;
 - a filter is not recognized;
-- you know the extinction treatment or magnitude system, and the table does not say it.
+- you know the magnitude system, or the amount of an extinction correction, and the table does not say it.
+
+To state only whether a paper is corrected for extinction, use the
+[`mw_ext` and `host_ext` options](papers.md#state-the-extinction-treatment-of-a-paper) of `process_paper`.
 
 There are two ways to start. You can correct what `process_paper` found, or write a file from scratch.
 
@@ -13,16 +16,17 @@ There are two ways to start. You can correct what `process_paper` found, or writ
 
 `transientdata.json`, in the target's folder, is a project file. Edit it and rebuild the light curve.
 
-For example, Hiramatsu et al. (2023) publish observed magnitudes in `Mag`, with the dereddened values in a separate
-column. The package cannot tell, so it flags the rows `ext?`. To state that `Mag` is not corrected, find the table under
-`papers` and add two settings:
+For example, a paper can publish magnitudes corrected for Milky Way extinction, and say how much was subtracted in each
+filter. To undo the correction, find the table under `papers` and add three settings:
 
 ```json
 "series1": {
-  "src_file": "source/external/apjlacf299f2/post_phot.mrt",
-  "mw_ext": "no",
+  "mw_ext": "yes",
   "host_ext": "no",
+  "extinction_mag": {"g": 0.091, "r": 0.063},
 ```
+
+There has to be a value for each filter label in the table. The numbers here are only an example.
 
 Leave the other settings of the table as they are. Then run:
 
@@ -32,10 +36,9 @@ from transientdata import load_project, run_pipeline
 run_pipeline(load_project("SN2023ixf/transientdata.json"))
 ```
 
-The 695 calibrated rows of this paper change from `ext?` to `ok`.
-
 Your changes are kept when you add other papers with `process_paper`. Calling `process_paper` again for the *same*
-paper finds its tables from the beginning, and discards the changes to it.
+paper finds its tables from the beginning, and discards the changes to them. What you stated with `mw_ext` and `host_ext` in
+`process_paper` is kept.
 
 ## Write a project from scratch
 

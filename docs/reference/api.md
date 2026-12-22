@@ -13,8 +13,10 @@ All of these can be imported directly from `transientdata`.
 | `bibcode` | | 19-character ADS bibcode |
 | `target` | `None` | Name of the object. Papers with the same target are combined |
 | `output_dir` | `"."` | Where to create the target's folder |
-| `reference_mjd` | `None` | Phase zero in MJD, or `"first"` for the earliest measurement. `None` keeps the saved value |
+| `reference_mjd` | `None` | Phase zero in MJD, or `"first"` for the first detection. `None` keeps the saved value |
 | `mw_ebv` | `None` | Milky Way E(B−V) to correct for. `None` keeps the saved value |
+| `mw_ext` | `None` | Whether this paper is already corrected for Milky Way extinction: `"yes"`, `"no"` or `"unknown"`. `None` keeps the saved value, or else uses what the table says |
+| `host_ext` | `None` | The same for host extinction |
 | `offline` | `False` | Use local files only |
 | `refresh` | `False` | Download again |
 | `verbose` | `True` | Print progress |

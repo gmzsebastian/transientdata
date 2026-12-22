@@ -25,6 +25,17 @@ The target name also selects the object in tables that list several. It has to m
 table, ignoring case and spaces. `SN2023ixf` matches `SN 2023ixf`, but not `2023ixf`. A table with no
 object column is assumed to be about your target, and the log says so.
 
+### State the extinction treatment of a paper
+
+If you know whether a paper's values are already corrected for Milky Way or host extinction, say so:
+
+```python
+process_paper(bibcode, target="SN2023ixf", mw_ext="yes", host_ext="no")
+```
+
+Each can be `"yes"`, `"no"` or `"unknown"`. They apply only to this paper, take priority over what its tables say, and are
+remembered when it is processed again. See [extinction](calibration.md#extinction) for the effect.
+
 ### Without a target
 
 `process_paper(bibcode)` treats the paper on its own and writes to a folder named after the bibcode.

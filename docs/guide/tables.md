@@ -46,6 +46,11 @@ fluxes are skipped, which also keeps out tables of spectra.
 
 **Upper limits** can be marked with `>` before a magnitude, `<` before a flux, or a limit column.
 
+**Extinction.** The package looks for an explicit statement that the values are, or are not, corrected for Milky Way or host
+extinction. It reads the description of the column, the caption, the table notes and the comments above the header. If the
+table has a separate dereddened column, the apparent magnitudes are taken as not corrected. The main text of the paper is not
+used. The log and the audit give the words that decided it.
+
 ## Times
 
 All times are converted to MJD.
@@ -66,10 +71,15 @@ Shifted dates, such as JD − 2450000, are not guessed. A table that only gives 
 
 A filter label can include the telescope, as in `LCO_V`, `ZTF_g` or `Swift_U`.
 
-- **Recognized:** `u g r i z y`, `U B V R I`, `J H Ks`, ATLAS `c` and `o`, Swift `UVW2 UVM2 UVW1 U B V`,
+- **Recognized:** `u g r i z y`, `U B V R I`, `Y J H K Ks`, ATLAS `c` and `o`, Swift `UVW2 UVM2 UVW1 U B V`,
   WISE `W1 W2`, and most HST and JWST imaging filters. The [filter reference](../reference/filters.md)
   has the full list.
-- **Not recognized:** any other label, such as `gp`, `zs`, `Y`, `K` or `Halpha`. These rows are kept with
+- **Other names:** `up gp rp ip` are read as `u g r i`, and `zs` as `z`, also with a telescope as in `LCO_gp`. Case
+  matters, so the Gaia filters `RP`, `BP` and `G` do not match. If the table also has a `bp` filter, `rp` alone is not read
+  as `r`. The published label stays in the master table and the audit.
+- **`Y`** is published in both AB and Vega. It is only calibrated if the table gives the system. If not, the row keeps its
+  published magnitude, with the `Filter` `Unk` and the flag `noSys`.
+- **Not recognized:** any other label, such as `Halpha`, `K'` or `2MASS_K`. These rows are kept with
   their published magnitude, but not calibrated. Their `Filter` is `Unk`.
 - **Unfiltered:** `open`, `clear` and `unfiltered` are also kept without calibration. Their `Filter` is
   `Clear`.
@@ -78,6 +88,10 @@ A filter label can include the telescope, as in `LCO_V`, `ZTF_g` or `Swift_U`.
 `W1` and `W2` alone are read as WISE (3.4 and 4.6 µm). They are read as Swift `UVW1` and `UVW2` only if the
 label, telescope or instrument mentions Swift or UVOT. Check this when a paper abbreviates the Swift filters.
 :::
+
+In tables with one column per filter, the headings `up`, `gp`, `rp`, `ip`, `zs` and `zp` are not read, since `rp` can be Gaia
+and `zp` a zero point. A heading `K` or `Y` needs an error column, or a name such as `Kmag`. The log lists `gp`, `rp`, `ip` and
+similar columns that were left out. Describe them in a [project file](projects.md) if you need them.
 
 HST and JWST cameras can share a filter name. The camera is taken from the table, or from its caption. If
 neither gives it, nominal values are used and the row is flagged `cam?`.

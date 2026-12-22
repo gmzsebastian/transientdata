@@ -26,13 +26,16 @@ Inspecting tables for SN2023ixf | .../tables/index.csv
   Skipped source/external/apjlacf299f3/dbf3.txt | flux density requires an explicit Jy, mJy or uJy unit
   Left out of source/external/apjlacf299f2/post_phot.mrt | columns not read as photometry: drMag, absMag
   Found 721 measurements in source/external/apjlacf299f2/post_phot.mrt | MJD, Mag, no object column, assuming SN2023ixf
+    Corrected for extinction | Milky Way no, host no | separate column drMag: Dereddened Magnitude ...
   Found 483 measurements in source/external/apjlacf299f2/pre_flux.mrt | ... | set aside in the master table: Table title is not about the supernova (pre flux)
-SN2023ixf | phase zero MJD 60083.72719 (earliest measurement), E(B-V) = 0
+SN2023ixf | phase zero MJD 60083.72719 (first detection), E(B-V) = 0
 ```
 
 In this paper the package:
 
 - used the apparent magnitudes, and left out the dereddened and absolute magnitudes;
+- concluded that the apparent magnitudes are not corrected for extinction, since the table has the
+  dereddened ones in a separate column;
 - skipped a table of spectra, because its flux column has no flux density unit;
 - set aside the pre-explosion fluxes. They are in the master table with a reason, but not in the
   final table.
@@ -63,13 +66,13 @@ One row of `final_photometry.csv` looks like this:
 | `Filter`, `Telescope`, `Instrument` | V, LCO, unknown |
 | `Upper Limit` | False |
 | `bibcode` | 2023ApJ...955L...8H |
-| `flag` | `ext?` |
+| `flag` | `ok` |
 | `included` | True |
 
 The paper gives V = 11.17 ± 0.02 in the Vega system. The package added 0.02 mag to convert
 it to AB, and 0.02 mag in quadrature to the error for the uncertainty of that conversion. The
-flag `ext?` says that the package could not tell whether the published value was already
-corrected for extinction. [Reading the results](guide/outputs.md) explains every column and flag.
+rows of the other paper have the flag `ext?`, because its table does not say whether the values are
+already corrected for extinction. [Reading the results](guide/outputs.md) explains every column and flag.
 
 ## 4. Use the light curve
 
@@ -93,8 +96,8 @@ Astropy reads the two True/False columns as text, which is why they are compared
 
 ## 5. Set the epoch and extinction
 
-By default, phase zero is the earliest measurement of any paper, which can be an upper limit,
-and no extinction correction is applied. Set both when you know them:
+By default, phase zero is the first detection of any paper, here MJD 60082.853, and no extinction
+correction is applied. Set both when you know them:
 
 ```python
 from transientdata import process_paper
@@ -110,4 +113,4 @@ process_paper(
 
 Both settings apply to all papers of the target and are remembered in later calls. Read
 [about extinction](guide/calibration.md#extinction) before setting `mw_ebv`, since some papers
-publish magnitudes that are already corrected.
+publish magnitudes that are already corrected. You can say so with `mw_ext` and `host_ext`.

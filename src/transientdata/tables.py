@@ -11,11 +11,15 @@ from collections import Counter
 from decimal import Decimal, InvalidOperation
 from pathlib import Path
 
-from . import space
+from . import extinction, space
 from .download import TEXT_TABLES, parse_mrt, safe_name, text_of
 from .extract import GROUP_KEYS, TIME_FRAMES, Paper, columns, decimal_string, link, number, timestamp
-from .metadata import CAMERA_NOTE, SYSTEMS, TITLE_NOTE, passband
-from .project import object_key, project_from_mapping
+from .metadata import CAMERA_NOTE, SYSTEM_NOTE, SYSTEMS, TITLE_NOTE, passband
+from .project import OLD_EPOCH, object_key, project_from_mapping
+
+# A flux is a detection from this ratio of flux to error. A weaker one never sets phase zero.
+DETECTION_SIGMA = 3
+BY_USER = "stated by the user"
 
 ROLES = {
     "object",
@@ -49,6 +53,7 @@ OPTIONS = {
     "mw_ext",
     "host_ext",
     "extinction_mag",
+    "extinction_evidence",
     "time_zero_mjd",
     "redshift",
     "phase_frame",
@@ -137,6 +142,43 @@ def records(data, table):
         yield n, dict(zip(header, map(str.strip, cells), strict=True))
 
 
+def cell_values(row, table):
+    """Values of one record by role, with the limit flags of automatic tables in one form."""
+    missing = table.get("missing", ("", "NA", "NaN", "nan", "--"))
+    values = {k: "" if row[v] in missing else row[v] for k, v in table["columns"].items()}
+    if table.get("auto"):
+        flag = values.get("limit", "").casefold()
+        bound = ">" if "mag" in values else "<"
+        values["limit"] = {bound: "1", "t": "1", "f": "0", "ul": "1"}.get(flag, flag)
+    return values
+
+
+def upper_limit(values):
+    """Whether a measurement is a limit, from its inequality sign or its limit column."""
+    sign = values.get("mag", "").startswith(">") or values.get("flux", "").startswith("<")
+    flag = values.get("limit", "").casefold()
+    if flag not in ("", "0", "1", "true", "false", "yes", "no"):
+        raise ValueError(f"Ambiguous limit flag {flag!r}")
+    if flag in {"0", "false", "no"} and sign:
+        raise ValueError("Limit flag contradicts the published inequality")
+    return sign or flag in {"1", "true", "yes"}
+
+
+def is_detection(values, limit):
+    """A magnitude that is not a limit, or a flux of at least DETECTION_SIGMA times its error."""
+    if limit or values.get("mag"):
+        return not limit
+    error = Decimal(number(values.get("flux_err") or "0"))
+    return error > 0 and Decimal(number(values["flux"])) >= DETECTION_SIGMA * error
+
+
+def extinction_basis(table, treatment):
+    if treatment == "unknown":
+        return "unknown"
+    evidence = table.get("extinction_evidence", BY_USER)
+    return "configured" if BY_USER in evidence else "stated_in_table"
+
+
 def definition(project, table):
     cols = table["columns"]
     extra = (table.keys() - OPTIONS) | (cols.keys() - ROLES)
@@ -208,13 +250,16 @@ def definition(project, table):
         mw_ext=mw,
         host_ext=host,
         distmod_applied="no",
+        mwext_basis=extinction_basis(table, mw),
+        hostext_basis=extinction_basis(table, host),
+        extinction_evidence=table.get("extinction_evidence", ""),
         ext_per_band_scope=scope,
         ext_per_band=";".join(f"{b}={number(str(v))}" for b, v in corrections.items()),
     )
     return row
 
 
-def populate(p, key, n, table, values):
+def populate(p, key, n, table, values, gaia=False):
     meta = p.series[key]
     band = values.get("filter", table.get("filter"))
     telescope = values.get("telescope") or table.get("telescope", "")
@@ -223,7 +268,7 @@ def populate(p, key, n, table, values):
     assumed_camera = False
     if auto:
         info, system, telescope, instrument, assumed_camera = passband(
-            band, telescope, instrument, table.get("caption", "")
+            band, telescope, instrument, table.get("caption", ""), gaia
         )
     else:
         filters = table.get("filters", p.project.filters)
@@ -246,12 +291,7 @@ def populate(p, key, n, table, values):
         or (mag or flux)[1:2] in {"<", ">"}
     ):
         raise ValueError("Expected a measurement, >mag or <flux upper limit")
-    limit = values.get("limit", "").casefold()
-    if limit not in ("", "0", "1", "true", "false", "yes", "no"):
-        raise ValueError(f"Ambiguous limit flag {limit!r}")
-    if limit in {"0", "false", "no"} and (mag.startswith(">") or flux.startswith("<")):
-        raise ValueError("Limit flag contradicts the published inequality")
-    is_limit = limit in {"1", "true", "yes"} or mag.startswith(">") or flux.startswith("<")
+    is_limit = upper_limit(values)
     if flux and is_limit and Decimal(number(flux)) <= 0:
         raise ValueError("A flux upper bound must be positive")
     for k in ("mag_err", "flux_err"):
@@ -273,6 +313,10 @@ def populate(p, key, n, table, values):
         )
     if flux:
         system = "AB"
+    # A known filter with two possible systems. Keep the published magnitude for timing only.
+    undecided = auto and system == "unknown" and info[2] == "filtered"
+    if undecided:
+        info = (*info[:2], "unknown", "")
     column = table["columns"]["mag" if mag else "flux"]
     r = p.add(
         key,
@@ -319,6 +363,8 @@ def populate(p, key, n, table, values):
             r["system_inference"] = "Physical flux density" if flux else "Configured magnitude system"
     if assumed_camera:
         r["_issues"].add(CAMERA_NOTE)
+    if undecided:
+        r["_issues"].add(SYSTEM_NOTE)
     if frame:
         r["_issues"].add(f"{frame.capitalize()} time, no light-travel correction")
     if not Decimal(r["mjd"]).is_finite():
@@ -327,18 +373,29 @@ def populate(p, key, n, table, values):
         # Apply an additive magnitude restoration to flux via the corresponding scale factor.
         delta = table.get("extinction_mag", {}).get(band)
         r["mag_obs_status"] = "not_restorable" if delta is None else "flux_restored"
-    unknown = r["passband_class"] == "unknown"
+    unknown = r["passband_class"] == "unknown" and not undecided
     pre = r["epoch_class"] == "before_reference"
+    automatic = p.project.automatic
     early = pre and is_limit and (
-        table.get("keep_early_limits", False)
+        automatic
+        or table.get("keep_early_limits", False)
         or Decimal(r["mjd"]) >= p.project.t0 - p.project.pre_limit_days
     )
     r.update(unknown_filter="yes" if unknown else "no", early_limit="yes" if early else "no")
-    if pre and not early:
+    # Before the first detection there can also be fluxes without a significant signal.
+    if pre and not early and not (automatic and not is_detection(values, is_limit)):
         r["_reject"] = "Before reference epoch"
     if "unknown" in (r["mw_ext"], r["host_ext"]):
         r["_issues"].add("Uncertain extinction treatment")
     return r
+
+
+def has_gaia_filters(data, table):
+    """Whether an automatic table also has a BP filter, so that rp could be Gaia RP."""
+    column = table["columns"].get("filter")
+    return bool(table.get("auto") and column) and any(
+        re.search(r"(?i)(?:^|[^a-z]|g)bp$", row[column]) for _, row in records(data, table)
+    )
 
 
 def read_tables(p):
@@ -356,7 +413,7 @@ def read_tables(p):
             if table.get("sha256", p.hashes[name]) != p.hashes[name]:
                 raise ValueError("Wrong source SHA-256")
             seen = {}
-            missing = set(table.get("missing", ["", "NA", "NaN", "nan", "--"]))
+            gaia = has_gaia_filters(data, table)
             previous_object = ""
             for n, row in records(data, table):
                 if table.get("carry_object"):
@@ -367,18 +424,15 @@ def read_tables(p):
                     row[column] = previous_object
                 if any(row[k] != v for k, v in table.get("where", {}).items()):
                     continue
-                values = {k: "" if row[v] in missing else row[v] for k, v in table["columns"].items()}
+                values = cell_values(row, table)
                 if "object" in values and not p.project.matches(values["object"]):
                     continue
                 if table.get("auto"):
                     if not (values.get("mag") or values.get("flux")):
                         continue
                     values["filter"] = values.get("filter") or table.get("filter", "unknown")
-                    flag = values.get("limit", "").casefold()
-                    bound = ">" if "mag" in values else "<"
-                    values["limit"] = {bound: "1", "t": "1", "f": "0", "ul": "1"}.get(flag, flag)
                 measurement(values)
-                r = populate(p, key, n, table, values)
+                r = populate(p, key, n, table, values, gaia)
                 label = table.get("row_label")
                 if table.get("set_aside"):
                     r["_reject"] = table["set_aside"]
@@ -564,8 +618,11 @@ def flux_unit(label):
 def wide_band(label):
     """Filter named by the heading of a per-filter column, and whether it is a new-style heading."""
     # In wide tables gmag and Gmag can refer to different systems.
+    # Leave out gp, rp, ip and zp, since rp can be a Gaia filter and zp a zero point.
     if m := re.fullmatch(r"(UVW[12]|UVM2|[ugrizyUBVRIJH]|Ks|W[12])(?:[_ ]?[Mm]ag)?", label):
         return m[1], ""
+    if m := re.fullmatch(r"([YK])(?:[_ ]?[Mm]ag)?", label):
+        return m[1], "bare" if m[1] == label else ""
     if m := re.fullmatch(r"((?i:ATLAS[_ -]?)?(?:o|c|(?i:orange|cyan)))(?:[_ ]?[Mm]ag)?", label):
         return m[1], "atlas"
     cameras = r"(?:(?:HST|JWST|WFC3|UVIS\d?|IR|ACS|WFC|HRC|SBC|WFPC2|NIRCam|NIRISS|MIRI)[_ /.-]*)*"
@@ -684,6 +741,9 @@ def mappings(name, data, digest, report=print):
             atlas = re.search(r"\bATLAS\b", " ".join([title, *header]).replace("_", " "), re.I)
             if band == "c" and not (orange or error or atlas):
                 continue
+            # A bare K or Y can also be another quantity. Require an error column.
+            if style == "bare" and not error:
+                continue
             if style and "limit" not in cols and (flag := next(
                 (h for h in header if h in {f"l_{label}", f"l_{band}"}), None
             )):
@@ -700,8 +760,52 @@ def mappings(name, data, digest, report=print):
     )
 
 
+def detected(row, spec):
+    """Whether a record is a detection. Reading the table later reports a malformed one."""
+    values = cell_values(row, spec)
+    try:
+        measurement(values)
+        return is_detection(values, upper_limit(values))
+    except (ValueError, InvalidOperation):
+        return False
+
+
+def saved_epoch(first, detections):
+    """The entry that a paper adds to an automatic phase zero."""
+    if detections:
+        return {"first_detection_mjd": str(min(detections))}
+    return {"first_limit_mjd": str(min(first))}
+
+
+def update_epochs(config, root, report=print):
+    """Read again the tables of papers whose first epoch was saved by an earlier version.
+
+    That epoch could be an upper limit, and must not be compared with first detections.
+    """
+    target = {**config["target"], "reference_mjd": 0}
+    for code, paper in config["papers"].items():
+        if OLD_EPOCH not in paper:
+            continue
+        p = Paper(code, project_from_mapping({**config, "target": target}, root))
+        rows = [r for r in read_tables(p) if not r["_reject"]]
+        kinds = {name: judge_title(*described(name, p.data(name)))[0] for name in {r["src_file"] for r in rows}}
+        rows = [r for r in rows if kinds[r["src_file"]] not in DOUBTFUL]
+        old = paper.pop(OLD_EPOCH)
+        if rows:
+            found = [Decimal(r["mjd"]) for r in rows if is_detection(r, r["det_flag"] == "upper_limit")]
+            paper.update(saved_epoch([Decimal(r["mjd"]) for r in rows], found))
+        new = paper.get("first_detection_mjd")
+        report(
+            f"  Updated {code} from an earlier version | earliest measurement MJD {old}, "
+            + (f"first detection MJD {new}" if new else "no detection")
+        )
+
+
 def first_epochs(data, spec):
-    """Count measurements by object and fingerprint complete rows of mirrored MRTs."""
+    """First measurement and first detection by object, with counts.
+
+    Also fingerprint complete rows of mirrored MRTs.
+    """
     cols = spec["columns"]
     epochs = {}
     counts = Counter()
@@ -730,8 +834,12 @@ def first_epochs(data, spec):
             raise ValueError(f"invalid epoch in record {n}")
         key = object_key(name)
         counts[key] += 1
-        if key not in epochs or mjd < epochs[key][1]:
-            epochs[key] = (name, mjd)
+        label, first, detection = epochs.get(key, (name, mjd, None))
+        if mjd < first:
+            label, first = name, mjd
+        if (detection is None or mjd < detection) and detected(row, spec):
+            detection = mjd
+        epochs[key] = (label, first, detection)
     signature = None
     if content is not None:
         signature = (content.digest(), quantity, spec.get("flux_unit"), spec.get("filter"))
@@ -824,8 +932,26 @@ def trial(paper, spec, target):
     read_tables(Paper(paper.code, project))
 
 
-def discover(paper, *, target, report=print):
-    """Use only active downloads and derived tables, never stale files from earlier runs."""
+def set_extinction(data, spec, stated):
+    """Record how the values were treated for extinction, and what says so."""
+    # The columns of other filters are photometry too, not another version of this one.
+    header = [h for h in next(records(data, spec))[1] if not wide_band(h)[0]]
+    found = extinction.detect(data, spec, header)
+    if stated:
+        names = " and ".join(f"{key}={value}" for key, value in stated.items())
+        evidence = [f"{names} {BY_USER}"]
+        if len(stated) < 2 and found:
+            evidence.append(found["extinction_evidence"])
+        found = {"mw_ext": "unknown", "host_ext": "unknown"} | found | stated
+        found["extinction_evidence"] = " | ".join(evidence)
+    spec.update(found)
+
+
+def discover(paper, *, target, stated=None, report=print):
+    """Use only active downloads and derived tables, never stale files from earlier runs.
+
+    stated has the mw_ext and host_ext given by the user, which take priority over the tables.
+    """
     candidates, objects, seen, mirrors = [], {}, {}, {}
     hashes = {**paper.files(), **paper.derivatives}
     report(f"Inspecting tables for {target or 'photometry'} | {paper.root / 'tables/index.csv'}")
@@ -861,7 +987,7 @@ def discover(paper, *, target, report=print):
                     candidates.append((spec, epochs, counts, kind, words))
                     # Names in a table of comparison stars say nothing about the target.
                     if kind not in DOUBTFUL:
-                        objects.update({key: label for key, (label, _) in epochs.items() if key})
+                        objects.update({key: entry[0] for key, entry in epochs.items() if key})
         except (ValueError, InvalidOperation, csv.Error) as exc:
             report(f"  Skipped {name} | {exc}")
             warnings.warn(f"Skipped {name}: {exc}", stacklevel=2)
@@ -886,7 +1012,7 @@ def discover(paper, *, target, report=print):
         object_key(s.replace("Supernova", "SN")) for s in names
     }:
         report(f"  WARNING The title names {', '.join(sorted(names))}. Check target {target!r}.")
-    tables, epochs = {}, []
+    tables, first, detections = {}, [], []
     for spec, starts, counts, kind, words in candidates:
         name = spec["src_file"]
         if kind in DOUBTFUL and kind != "aside" and (
@@ -931,17 +1057,25 @@ def discover(paper, *, target, report=print):
                 except (ValueError, OSError) as exc:
                     report(f"  Skipped {name} | {spec['set_aside']}, and it could not be read: {exc}")
                     continue
+            set_extinction(paper.file(name).read_bytes(), spec, stated or {})
             tables[f"series{len(tables) + 1}"] = spec
             if kind not in DOUBTFUL:
-                epochs.append(entry[1])
+                first.append(entry[1])
+                detections += [entry[2]] if entry[2] is not None else []
             col = spec["columns"].get("mag") or spec["columns"]["flux"]
             label = f"no object column, assuming {target}" if not key else entry[0]
             report(
                 f"  Found {counts[key]:,} measurements in {name} | {spec['time_type']}, {col}, {label}{verdict}"
             )
+            if "extinction_evidence" in spec:
+                report(
+                    f"    Corrected for extinction | Milky Way {spec['mw_ext']}, host {spec['host_ext']}"
+                    f" | {spec['extinction_evidence']}"
+                )
     if not tables:
         raise ValueError(f"No measurements for {target!r} in {paper.code}.")
     # Tables with a doubtful title never set phase zero. Without any other table, use the date in the text.
-    if epochs:
-        return target, {"first_mjd": str(min(epochs)), "tables": tables}
-    return target, phase_zero_in_text(paper, target, report) | {"tables": tables}
+    stated = stated or {}
+    if first:
+        return target, stated | saved_epoch(first, detections) | {"tables": tables}
+    return target, stated | phase_zero_in_text(paper, target, report) | {"tables": tables}

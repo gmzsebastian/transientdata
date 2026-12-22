@@ -33,6 +33,7 @@ from the code, so install the package first.
 | `download.py` | Paper lookup, downloads, cache and manifest |
 | `tables.py` | Finding and reading tables |
 | `extract.py` | Converting published values and writing one CSV per paper |
+| `extinction.py` | What a table says about its extinction correction |
 | `metadata.py`, `space.py` | Filter names, wavelengths and magnitude systems |
 | `check.py` | Comparing the extracted rows with the original files |
 | `combine.py` | Master table |
