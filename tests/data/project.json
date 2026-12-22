@@ -1,0 +1,55 @@
+{
+  "target": {
+    "name": "SN Example",
+    "aliases": ["Demo-A"],
+    "reference_mjd": "59000.25",
+    "mw_ebv": 0.025,
+    "rv": 3.1,
+    "pre_limit_days": 2,
+    "fit": false
+  },
+  "registry": {
+    "SLOAN/SDSS.g": ["filtered", "4671.8"],
+    "Example/narrow": ["filtered", "6575"],
+    "Example/clear": ["unfiltered", ""]
+  },
+  "filters": {
+    "g": ["g", "SLOAN/SDSS.g", "AB"],
+    "Halpha": ["Halpha", "Example/narrow", "AB"],
+    "clear": ["Clear", "Example/clear", "unknown"]
+  },
+  "papers": {
+    "demo_a": {
+      "label": "Synthetic optical table",
+      "tables": {
+        "camera": {
+          "src_file": "source/optical.csv",
+          "columns": {
+            "object": "target", "time": "MJD", "filter": "filter",
+            "mag": "m", "mag_err": "dm", "observation_id": "exposure"
+          },
+          "time_type": "MJD",
+          "telescope": "Example telescope",
+          "instrument": "Camera",
+          "mw_ext": "no",
+          "host_ext": "no"
+        }
+      }
+    },
+    "demo_b": {
+      "label": "Synthetic difference fluxes",
+      "tables": {
+        "monitor": {
+          "src_file": "source/flux.tsv",
+          "single_object": true,
+          "columns": {"time": "JD", "flux": "value", "flux_err": "sigma"},
+          "filter": "g",
+          "flux_unit": "mJy",
+          "time_type": "JD",
+          "mw_ext": "no",
+          "host_ext": "no"
+        }
+      }
+    }
+  }
+}

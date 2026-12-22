@@ -1,0 +1,12 @@
+target,MJD,filter,m,dm,exposure
+SN Example,58994.20,g,22.5,0.2,pre
+SN Example,58999.50,g,>21.3,,lim
+SN Example B,59000.30,g,10.2,0.01,other
+Demo-A,59000.31,clear,19.3,0.20,a
+SNExample,59001.00,g,17.0,0.03,b
+SNExample,59001.00,g,17.0,0.03,b
+SN Example,59001.01,Halpha,16.8,0.08,c
+SN Example,59004.01,g,16.4,0.03,d
+SN Example,59004.02,Halpha,16.1,0.05,e
+SN Example,59021.25,g,17.8,0.06,f
+SN Example,60321.25,Halpha,22.3,0.23,g
